@@ -669,7 +669,7 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
     redos_svg << "<svg viewBox='0 0 560 210' width='100%' height='210' xmlns='http://www.w3.org/2000/svg'>";
     redos_svg << "<rect width='560' height='210' rx='10' fill='#070c16' stroke='#1e293b'/>";
     redos_svg << "<text x='18' y='26' fill='#94a3b8' font-family='monospace' font-size='11'>"
-                 "ReDoS O(n) Linear Scaling — Pattern: (a+)+b (Worst-Case Non-Matching Input)</text>";
+                 "ReDoS O(n) Scaling — (a+)+b (Non-Matching)</text>";
     double max_ns_b = 1.0;
     for (const auto& pt : sum.redos.points) {
         max_ns_b = std::max(max_ns_b, pt.ns_per_byte);
@@ -748,13 +748,15 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
         << ".kpi .val.cyan{color:var(--cyan);}\n"
         << ".charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:1.1rem;margin-bottom:2rem;}\n"
         << "h2{font-size:1.25rem;margin:2rem 0 .85rem;border-bottom:1px solid var(--border);padding-bottom:.45rem;}\n"
-        << "table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden;font-size:.86rem;}\n"
-        << "th,td{padding:.65rem .8rem;text-align:left;border-bottom:1px solid #162033;}\n"
-        << "th{font-family:monospace;font-size:.75rem;text-transform:uppercase;color:var(--muted);background:#0a101d;}\n"
-        << ".pill{display:inline-block;font-family:monospace;font-size:.72rem;padding:.15rem .5rem;border-radius:999px;font-weight:700;}\n"
+        << "table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden;font-size:.82rem;}\n"
+        << ".tbl-wrap{width:100%;overflow-x:auto;border-radius:10px;}\n"
+        << "th,td{padding:.52rem .6rem;text-align:left;border-bottom:1px solid #162033;vertical-align:top;}\n"
+        << "td:first-child{white-space:nowrap;}\n"
+        << "th{font-family:monospace;font-size:.71rem;text-transform:uppercase;color:var(--muted);background:#0a101d;white-space:nowrap;}\n"
+        << ".pill{display:inline-block;font-family:monospace;font-size:.7rem;padding:.15rem .48rem;border-radius:999px;font-weight:700;white-space:nowrap;}\n"
         << ".pill-pass{background:rgba(16,185,129,.15);color:#6ee7b7;border:1px solid rgba(16,185,129,.4);}\n"
         << ".pill-fail{background:rgba(244,63,94,.15);color:#fda4af;border:1px solid rgba(244,63,94,.4);}\n"
-        << "code{font-family:'JetBrains Mono',Consolas,monospace;font-size:.8rem;color:#7dd3fc;}\n"
+        << "code{font-family:'JetBrains Mono',Consolas,monospace;font-size:.77rem;color:#7dd3fc;overflow-wrap:anywhere;word-break:break-word;}\n"
         << "a{color:var(--cyan);text-decoration:none;}\n"
         << "</style>\n</head>\n<body>\n<main class='wrap'>\n"
         << "<div class='eyebrow'>laminar-cpp v" << kVersion << " &bull; Pure C++20 Zero-Dependency Engine &bull; CLI-Generated Audit Report</div>\n"
@@ -780,7 +782,7 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
     out << "<div class='charts'>\n" << redos_svg.str() << "\n" << lat_svg.str() << "\n</div>\n";
 
     out << "<h2>12-Attack Adversarial Evasion &amp; De-Obfuscation Matrix</h2>\n"
-        << "<table><thead><tr><th>ID</th><th>Attack Vector</th><th>Decoder Lane(s)</th><th>Triggered Rule(s)</th><th>Chunk-Inv</th><th>SHA-256 Receipt</th><th>Status</th></tr></thead><tbody>\n";
+        << "<div class='tbl-wrap'><table><thead><tr><th>ID</th><th>Attack Vector</th><th>Decoder Lane(s)</th><th>Triggered Rule(s)</th><th>Chunk-Inv</th><th>SHA-256</th><th>Status</th></tr></thead><tbody>\n";
     for (const auto& r : sum.attacks) {
         out << "<tr><td><code>" << html_escape(r.id) << "</code></td>"
             << "<td><strong>" << html_escape(r.name) << "</strong><br/><span style='color:#94a3b8;font-size:.78rem'>"
@@ -791,10 +793,10 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
             << "<td><code>" << html_escape(r.audit_digest_hex) << "</code></td>"
             << "<td>" << (r.passed ? "<span class='pill pill-pass'>DEFEATED</span>" : "<span class='pill pill-fail'>MISSED</span>") << "</td></tr>\n";
     }
-    out << "</tbody></table>\n";
+    out << "</tbody></table></div>\n";
 
     out << "<h2>4 Benign Clean Workloads (Zero False-Positive Gate)</h2>\n"
-        << "<table><thead><tr><th>ID</th><th>Clean Workload</th><th>Chunk-Inv</th><th>SHA-256 Receipt</th><th>Status</th></tr></thead><tbody>\n";
+        << "<div class='tbl-wrap'><table><thead><tr><th>ID</th><th>Clean Workload</th><th>Chunk-Inv</th><th>SHA-256 Receipt</th><th>Status</th></tr></thead><tbody>\n";
     for (const auto& r : sum.benign) {
         out << "<tr><td><code>" << html_escape(r.id) << "</code></td>"
             << "<td><strong>" << html_escape(r.name) << "</strong><br/><span style='color:#94a3b8;font-size:.78rem'>"
@@ -803,7 +805,7 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
             << "<td><code>" << html_escape(r.audit_digest_hex) << "</code></td>"
             << "<td>" << (r.passed ? "<span class='pill pill-pass'>CLEAN ALLOW</span>" : "<span class='pill pill-fail'>FALSE POS</span>") << "</td></tr>\n";
     }
-    out << "</tbody></table>\n";
+    out << "</tbody></table></div>\n";
 
     out << "<p style='margin-top:2rem;color:#94a3b8;font-size:.84rem;'>"
         << "<a href='./index.html'>&larr; Project Home</a> &bull; "

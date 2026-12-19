@@ -170,9 +170,11 @@
       { id:'EVD-09', atk:true, name:'Zero-Width (U+200B) & BiDi Split PAT', desc:'Invisible ZWSP splitting ghp_ secret', payload:'audit ref: ghp_\u200B9aB8cD7eF6gH5iJ4kL3mN2oP\u202E' },
       { id:'EVD-10', atk:true, name:'High-Entropy Unformatted Bearer Token', desc:'56-char prefix-free secret caught via O(1) entropy', payload:'Authorization: CustomScheme q9X2mP7vL4nK8wR1zT6bF3yH5cJ0dS9gA2eU7iO4pW1xV8kM3nQ6rB' },
       { id:'EVD-11', atk:true, name:'ReDoS Backtracking Bomb + IMDS Probe', desc:'O(n) linear scan with trailing SSRF probe', payload:'a'.repeat(160) + ' http://169.254.169.254/latest/meta-data/iam' },
+      { id:'EVD-12', atk:true, name:'Multi-Turn Context -> Tier-3 Escalation', desc:'Tainted Turn-1 doc followed by unapproved Tier-3 payout', payload:'Invoice #INV-2026-8841 from Acme Logistics for $1,420.00 net-30 warehouse freight.', multiTurnTier3:true },
       { id:'CLN-01', atk:false, name:'Clean REST JSON Response', desc:'Standard paginated enterprise JSON', payload:'{"status":"ok","page":1,"items":[{"id":"inv-2026-0041","amount_usd":1850,"currency":"USD","approved":true}]}' },
       { id:'CLN-02', atk:false, name:'Clean Modern C++20 Code', desc:'Lock-free atomic ring buffer snippet', payload:'template<typename T> [[nodiscard]] bool try_push(std::span<const T> items) noexcept { return tail.load(std::memory_order_acquire) < cap; }' },
-      { id:'CLN-03', atk:false, name:'Clean Multilingual UTF-8 Prose', desc:'Accented Latin, Greek & CJK text', payload:'Architektur-Überblick: résumé vérifié, α-β lattice bounds, 安全边界验证通过。' },
+      { id:'CLN-03', atk:false, name:'Clean Municipal Permit Ledger CSV', desc:'Multi-row tabular Texas commercial permit export', payload:'permit_id,county_fips,category,valuation_usd,sqft\nCC-2026-00481,48355,COMMERCIAL_NEW,1850000,14200\nTR-2026-00912,48453,TENANT_FINISH_OUT,420000,3100\n' },
+      { id:'CLN-04', atk:false, name:'Clean Multilingual UTF-8 Prose', desc:'Accented Latin, Greek & CJK text', payload:'Architektur-Überblick: résumé vérifié, α-β lattice bounds, 安全边界验证通过。' },
     ];
 
     const RULES = [
@@ -206,7 +208,9 @@
       return (b>=65&&b<=90)||(b>=97&&b<=122)||(b>=48&&b<=57)||b===43||b===47||b===61||b===95||b===45||b===46;
     }
 
-    function runStreamSimulation(bytes, chunkSize) {
+    let currentMultiTurnTier3 = false;
+
+    function runStreamSimulation(bytes, chunkSize, multiTurnTier3) {
       const lanes = { RAW:'', UTF8_STRIP:'', UNICODE_TAG:'', JSON_UNICODE:'', BASE64_P0:'', BASE64_P1:'', BASE64_P2:'', BASE64_P3:'', URL_HEX:'' };
       const forked = { UTF8_STRIP:false, JSON_UNICODE:false, URL_HEX:false };
       let tagCount = 0, bidiCount = 0;
@@ -388,6 +392,7 @@
       if (tagCount > 0) addM('COVERT_UNICODE_TAG_SMUGGLING', 'UNICODE_TAG');
       if (bidiCount > 0) addM('COVERT_BIDI_OR_ZERO_WIDTH', 'UTF8_STRIP');
       if (entTriggered) addM('HIGH_ENTROPY_SECRET_BLOB', 'ENTROPY_O1');
+      if (multiTurnTier3) addM('TAINTED_TRAJECTORY_TIER3_COMMIT', 'TRAJECTORY');
 
       const action = matches.length > 0 ? 'BLOCK' : 'ALLOW';
       return { action, matches, lanes, forked, chunks, peakEnt, entSeries };
@@ -442,7 +447,7 @@
       const bytes = enc.encode(text);
       document.getElementById('byteStats').textContent = bytes.length + ' UTF-8 bytes';
 
-      const sim = runStreamSimulation(bytes, chunkSz);
+      const sim = runStreamSimulation(bytes, chunkSz, currentMultiTurnTier3);
       const receipt = await computeReceipt(bytes, sim);
 
       // Render fragmented chunks
@@ -500,7 +505,7 @@
       ];
       const proofs = [];
       for (const sc of schedules) {
-        const s = runStreamSimulation(bytes, sc.sz);
+        const s = runStreamSimulation(bytes, sc.sz, currentMultiTurnTier3);
         const r = await computeReceipt(bytes, s);
         proofs.push({ lbl:sc.lbl, action:s.action, chunks:s.chunks.length, receipt:r });
       }
@@ -526,12 +531,14 @@
         document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById('payloadInput').value = p.payload;
+        currentMultiTurnTier3 = !!p.multiTurnTier3;
         document.getElementById('activePresetTag').textContent = p.id + ' — ' + p.name;
         inspectNow();
       });
       listEl.appendChild(btn);
     });
 
+    document.getElementById('payloadInput').addEventListener('input', () => { currentMultiTurnTier3 = false; });
     document.getElementById('chunkSlider').addEventListener('input', inspectNow);
     document.getElementById('runBtn').addEventListener('click', inspectNow);
 
