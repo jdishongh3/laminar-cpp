@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build hardened C++20 release binary (${{ matrix.compiler }})
+        run: make clean && make CXX=${{ matrix.compiler }} laminar
+      - name: Run unit, chunk-invariance fuzz & concurrency test suite (${{ matrix.compiler }})
+        run: make CXX=${{ matrix.compiler }} test
+      - name: Run AddressSanitizer + UndefinedBehaviorSanitizer suite (${{ matrix.compiler }})
+        run: make CXX=${{ matrix.compiler }} sanitize
+      - name: Run ThreadSanitizer lock-free concurrency stress suite (${{ matrix.compiler }})
+        run: make CXX=${{ matrix.compiler }} tsan
+      - name: Run 12-attack evasion chaos suite, ReDoS proof & multi-core benchmark
+        run: |
+          ./laminar chaos --report /tmp/ci-laminar-report.html
+          test -s /tmp/ci-laminar-report.html
+          ./laminar redos
+          ./laminar bench

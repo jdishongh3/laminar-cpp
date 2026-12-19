@@ -1,0 +1,6 @@
+# Classify repository strictly by its pure C++20 headers, sources, and tests.
+include/*.hpp linguist-language=C++
+src/*.cpp linguist-language=C++
+tests/*.cpp linguist-language=C++
+docs/** linguist-documentation
+Makefile linguist-documentation

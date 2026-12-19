@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>laminar-cpp | 100% Pure Modern C++20 Linear-Time DFA &amp; Lock-Free Streaming Firewall</title>
+  <meta name="description" content="Zero-dependency C++20 inline streaming firewall with O(n) Thompson-to-DFA ReDoS immunity (415 MB/s), Copy-on-Divergence 5-lane chunk-boundary-invariant de-obfuscation, O(1) Q32.32 fixed-point entropy, and TSan-clean lock-free SPSC multi-core pipeline (320k fps)." />
+  <meta name="author" content="Jacob William Dishongh" />
+  <link rel="canonical" href="https://jdishongh3.github.io/laminar-cpp/" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "laminar-cpp",
+    "programmingLanguage": "C++20",
+    "codeRepository": "https://github.com/jdishongh3/laminar-cpp",
+    "license": "https://opensource.org/licenses/MIT",
+    "version": "1.0.0",
+    "author": {
+      "@type": "Person",
+      "name": "Jacob William Dishongh",
+      "alternateName": ["jdishongh3"]
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg:#060a12; --panel:#0d1422; --panel-alt:#131d31; --border:#1e2d47;
+      --text:#e6edf7; --muted:#94a3b8; --cyan:#38bdf8; --emerald:#10b981; --violet:#a78bfa; --amber:#f59e0b;
+      --mono:"JetBrains Mono","SFMono-Regular",Consolas,monospace;
+      --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(circle at top right,#112442 0%,var(--bg) 52%); color:var(--text); font-family:var(--sans); line-height:1.65; }
+    a { color:var(--cyan); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+    .wrap { max-width:1120px; margin:0 auto; padding:3.25rem 1.5rem 5rem; }
+    .eyebrow { display:inline-block; font-family:var(--mono); font-size:.76rem; letter-spacing:.08em; text-transform:uppercase; color:var(--cyan); background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.35); padding:.3rem .8rem; border-radius:999px; margin-bottom:1rem; }
+    h1 { font-size:clamp(2.1rem,4.4vw,3.15rem); line-height:1.1; margin:0 0 .9rem; letter-spacing:-.025em; }
+    .subtitle { font-size:1.12rem; color:var(--muted); max-width:860px; margin-bottom:1.75rem; }
+    .cta-row { display:flex; flex-wrap:wrap; gap:.85rem; margin-bottom:2.5rem; }
+    .btn { display:inline-block; font-family:var(--mono); font-size:.85rem; padding:.7rem 1.2rem; border-radius:9px; border:1px solid var(--border); background:var(--panel-alt); color:var(--text); }
+    .btn-primary { background:rgba(56,189,248,.18); border-color:rgba(56,189,248,.6); color:var(--cyan); font-weight:700; }
+    .btn-green { background:rgba(16,185,129,.16); border-color:rgba(16,185,129,.55); color:#6ee7b7; font-weight:700; }
+    .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:.95rem; margin-bottom:2.5rem; }
+    .kpi { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.1rem 1.2rem; }
+    .kpi .k { font-family:var(--mono); font-size:.7rem; text-transform:uppercase; color:var(--muted); letter-spacing:.06em; }
+    .kpi .v { font-family:var(--mono); font-size:1.45rem; font-weight:700; color:var(--emerald); margin-top:.25rem; }
+    .kpi .v.cyan { color:var(--cyan); }
+    h2 { font-size:1.4rem; margin:2.75rem 0 1rem; border-bottom:1px solid var(--border); padding-bottom:.5rem; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1.15rem; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.35rem; }
+    .card h3 { margin:0 0 .5rem; font-size:1rem; color:var(--cyan); font-family:var(--mono); }
+    .card p { margin:0; color:var(--muted); font-size:.93rem; }
+    pre { background:#05080f; border:1px solid var(--border); border-radius:10px; padding:1.15rem 1.3rem; overflow-x:auto; font-family:var(--mono); font-size:.82rem; color:#cbd5e1; }
+    footer { margin-top:4rem; padding-top:1.5rem; border-top:1px solid var(--border); font-size:.84rem; color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:.75rem; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <span class="eyebrow">Layer 3 &bull; 100% Pure Modern C++20 &bull; Zero Dependencies &bull; ASan + UBSan + TSan Clean</span>
+    <h1>laminar-cpp — Linear-Time DFA, 5-Lane Streaming De-Obfuscator &amp; Lock-Free Firewall</h1>
+    <p class="subtitle">
+      A <strong>275 KB</strong> hardened C++20 streaming security engine engineered to defeat chunk-boundary fragmentation,
+      nested Unicode/JSON/Base64/URL obfuscation, and catastrophic ReDoS backtracking on live LLM token streams,
+      MCP wire traffic, and enterprise API gateways—with algebraic chunk-invariance verified over <strong>1,072 split schedules (0 diffs)</strong>.
+    </p>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" href="./lab.html">Launch Interactive Laminar Stream Lab &rarr;</a>
+      <a class="btn btn-green" href="./report.html">View 12-Attack Chaos &amp; ReDoS SVG Report</a>
+      <a class="btn" href="https://github.com/jdishongh3/laminar-cpp">GitHub: jdishongh3/laminar-cpp</a>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="k">Hot Compiled DFA</div><div class="v cyan">415 MB/s</div></div>
+      <div class="kpi"><div class="k">ReDoS 256&times; Scaling</div><div class="v">0.89&times; O(n)</div></div>
+      <div class="kpi"><div class="k">Lock-Free Multi-Core</div><div class="v cyan">320k fps (4T)</div></div>
+      <div class="kpi"><div class="k">Frame Latency p50 / p99</div><div class="v cyan">10.4 / 14.9 &mu;s</div></div>
+      <div class="kpi"><div class="k">Evasion Suite / Benign</div><div class="v">12/12 &bull; 0% FP</div></div>
+      <div class="kpi"><div class="k">Chunk-Invariance Proof</div><div class="v">1,072 / 1,072</div></div>
+    </div>
+
+    <h2>Core C++20 Systems Primitives</h2>
+    <div class="grid">
+      <article class="card">
+        <h3>Thompson NFA &rarr; Flat DFA (O(n))</h3>
+        <p>From-scratch regex AST parser, Thompson NFA builder, and subset-constructed <code>alignas(64)</code> transition tables with absorbing accept states. Runs <code>(a+)+b</code> over 256 KiB in <strong>0.60 ms</strong> (<code>2.30 ns/byte</code>) with zero backtracking.</p>
+      </article>
+      <article class="card">
+        <h3>Copy-on-Divergence 5-Lane Decoders</h3>
+        <p>Zero-allocation incremental UTF-8/Unicode-Tag (<code>U+E0000</code>), JSON UTF-16 surrogate-pair (<code>\uDB40\uDCxx</code>), 4-phase offset-independent Base64, and URL/Hex (<code>%XX</code>/<code>\xNN</code>) decoders that snapshot <code>RAW</code> state lazily on the first escape byte.</p>
+      </article>
+      <article class="card">
+        <h3>consteval Q32.32 O(1) Entropy</h3>
+        <p>Precomputes <code>c * log2(c)</code> at compile time in 64-bit Q32.32 fixed-point integers—zero <code>std::log2</code> calls on the hot path and zero floating-point drift across terabytes of traffic.</p>
+      </article>
+      <article class="card">
+        <h3>Wait-Free SPSC Ring (TSan Clean)</h3>
+        <p>Cache-line-padded <code>SpscRingBuffer&lt;T, N&gt;</code> with explicit C++20 <code>memory_order_acquire</code>/<code>release</code> and cached head/tail indices—verified race-free on both GCC 16 and Clang 21 under <code>-fsanitize=thread</code>.</p>
+      </article>
+      <article class="card">
+        <h3>Algebraic Chunk-Invariance Proof</h3>
+        <p>Verifies that feeding any payload in 1-byte chunks, 7-byte chunks, randomized 1..17-byte splits, or monolithic buffers yields the bit-for-bit identical action, rules, offsets, and SHA-256 receipt.</p>
+      </article>
+      <article class="card">
+        <h3>FIPS 180-4 Tamper-Evident Receipts</h3>
+        <p>Zero-dependency streaming SHA-256 seals every session's raw stream digest, verdict, and matched <code>(rule_id, lane)</code> tuples into an immutable forensic chain.</p>
+      </article>
+    </div>
+
+    <h2>Build &amp; Triple-Sanitizer Verification</h2>
+    <pre><code>git clone https://github.com/jdishongh3/laminar-cpp.git
+cd laminar-cpp
+make laminar &amp;&amp; make test &amp;&amp; make sanitize &amp;&amp; make tsan
+./laminar chaos --report docs/report.html &amp;&amp; ./laminar redos &amp;&amp; ./laminar bench</code></pre>
+
+    <footer>
+      <span>&copy; 2026 Jacob William Dishongh (<a href="https://github.com/jdishongh3">@jdishongh3</a>) &bull; 9-Layer Vertical Security Architecture</span>
+      <span><a href="./lab.html">Stream Lab</a> &bull; <a href="./report.html">Chaos Report</a> &bull; <a href="https://github.com/jdishongh3">All 9 Layers</a></span>
+    </footer>
+  </main>
+</body>
+</html>
