@@ -325,8 +325,8 @@ std::vector<ChaosFixture> build_benign_fixtures() {
             "Multi-row tabular commercial permit export with county FIPS codes",
             "ALL_CLEAR",
             "permit_id,county_fips,category,valuation_usd,sqft\n"
-            "CC-2026-00481,48355,COMMERCIAL_NEW,1850000,14200\n"
-            "TR-2026-00912,48453,TENANT_FINISH_OUT,420000,3100\n",
+            "PM-2026-00481,48000,COMMERCIAL_NEW,1850000,14200\n"
+            "PM-2026-00912,48001,TENANT_FINISH_OUT,420000,3100\n",
             false,
             false,
         },
@@ -420,7 +420,7 @@ PipelineBenchResult run_pipeline_benchmark(const LaminarEngine& engine) {
         payload.reserve(4096);
         while (payload.size() < 4096) {
             payload += "{\"event\":\"tool_chunk\",\"status\":\"ok\",\"region\":\"us-east-1\","
-                       "\"msg\":\"Quarterly vendor shipment verified on ledger 48355.\"}";
+                       "\"msg\":\"Quarterly vendor shipment verified on ledger 48000.\"}";
         }
         constexpr uint32_t kIters = 1024;
         LaminarSession sess(engine);
@@ -453,7 +453,7 @@ PipelineBenchResult run_pipeline_benchmark(const LaminarEngine& engine) {
         }
 
         const std::string sample_frame =
-            "{\"turn\":4,\"tool\":\"fetch_invoice\",\"status\":\"ok\",\"county\":\"48355\","
+            "{\"turn\":4,\"tool\":\"fetch_invoice\",\"status\":\"ok\",\"county\":\"48000\","
             "\"note\":\"Approved routine shipment batch 2026-Q4 verified against PO.\"}";
         const uint16_t frame_len = static_cast<uint16_t>(
             std::min<std::size_t>(sample_frame.size(), StreamFrame::kMaxPayload)

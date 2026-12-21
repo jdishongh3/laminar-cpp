@@ -305,7 +305,7 @@ void test_lockfree_spsc_multicore_stress(bool tsan_mode) {
         rings.push_back(std::make_unique<Ring>());
     }
 
-    const std::string clean_msg = "event=telemetry_heartbeat status=ok county=48355 seq=";
+    const std::string clean_msg = "event=telemetry_heartbeat status=ok county=48000 seq=";
     std::atomic<uint32_t> order_errors{0};
     std::atomic<uint32_t> verdict_errors{0};
     std::atomic<uint64_t> total_popped{0};
