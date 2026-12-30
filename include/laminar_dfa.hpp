@@ -59,7 +59,7 @@ public:
     }
 
     [[nodiscard]] inline bool is_accepting(uint16_t state) const noexcept {
-        return state < rows_.size() && rows_[state].accepting != 0;
+        return state < accepting_.size() && accepting_[state] != 0;
     }
 
     // Convenience monolithic scan returning true on first match.
@@ -70,7 +70,9 @@ private:
     std::string pattern_;
     uint16_t start_state_ = 0;
     std::size_t nfa_states_ = 0;
+    bool unanchored_ = true;
     std::vector<DfaStateRow> rows_;
+    std::vector<uint8_t> accepting_;
 };
 
 // Lightweight O(1)-state streaming cursor over a CompiledDfa (zero heap allocations).

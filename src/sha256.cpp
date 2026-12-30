@@ -36,6 +36,7 @@ void Sha256::reset() noexcept {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
     };
+    buffer_.fill(0);
     bit_len_ = 0;
     buf_len_ = 0;
 }
@@ -94,7 +95,7 @@ void Sha256::compress(const uint8_t block[64]) noexcept {
 void Sha256::update(std::span<const uint8_t> data) noexcept {
     std::size_t idx = 0;
     const std::size_t n = data.size();
-    while (idx < n) {
+    if (buf_len_ > 0 && idx < n) {
         const std::size_t take = std::min<std::size_t>(64 - buf_len_, n - idx);
         std::memcpy(buffer_.data() + buf_len_, data.data() + idx, take);
         buf_len_ += take;
@@ -105,6 +106,16 @@ void Sha256::update(std::span<const uint8_t> data) noexcept {
             buf_len_ = 0;
         }
     }
+    while (n - idx >= 64) {
+        compress(data.data() + idx);
+        bit_len_ += 512u;
+        idx += 64;
+    }
+    if (idx < n) {
+        const std::size_t rem = n - idx;
+        std::memcpy(buffer_.data(), data.data() + idx, rem);
+        buf_len_ = rem;
+    }
 }
 
 void Sha256::update(std::string_view text) noexcept {
@@ -112,26 +123,28 @@ void Sha256::update(std::string_view text) noexcept {
 }
 
 std::array<uint8_t, 32> Sha256::finalize() noexcept {
-    const uint64_t total_bits = bit_len_ + static_cast<uint64_t>(buf_len_) * 8u;
-    buffer_[buf_len_++] = 0x80u;
-    if (buf_len_ > 56) {
-        std::memset(buffer_.data() + buf_len_, 0, 64 - buf_len_);
-        compress(buffer_.data());
-        buf_len_ = 0;
+    // Work on a local copy so finalize() is idempotent and non-destructive.
+    Sha256 tmp = *this;
+    const uint64_t total_bits = tmp.bit_len_ + static_cast<uint64_t>(tmp.buf_len_) * 8u;
+    tmp.buffer_[tmp.buf_len_++] = 0x80u;
+    if (tmp.buf_len_ > 56) {
+        std::memset(tmp.buffer_.data() + tmp.buf_len_, 0, 64 - tmp.buf_len_);
+        tmp.compress(tmp.buffer_.data());
+        tmp.buf_len_ = 0;
     }
-    std::memset(buffer_.data() + buf_len_, 0, 56 - buf_len_);
+    std::memset(tmp.buffer_.data() + tmp.buf_len_, 0, 56 - tmp.buf_len_);
     for (int i = 0; i < 8; ++i) {
-        buffer_[56 + static_cast<std::size_t>(i)] =
+        tmp.buffer_[56 + static_cast<std::size_t>(i)] =
             static_cast<uint8_t>((total_bits >> static_cast<unsigned>(56 - i * 8)) & 0xFFu);
     }
-    compress(buffer_.data());
+    tmp.compress(tmp.buffer_.data());
 
     std::array<uint8_t, 32> out{};
     for (std::size_t i = 0; i < 8; ++i) {
-        out[i * 4 + 0] = static_cast<uint8_t>((state_[i] >> 24u) & 0xFFu);
-        out[i * 4 + 1] = static_cast<uint8_t>((state_[i] >> 16u) & 0xFFu);
-        out[i * 4 + 2] = static_cast<uint8_t>((state_[i] >> 8u) & 0xFFu);
-        out[i * 4 + 3] = static_cast<uint8_t>(state_[i] & 0xFFu);
+        out[i * 4 + 0] = static_cast<uint8_t>((tmp.state_[i] >> 24u) & 0xFFu);
+        out[i * 4 + 1] = static_cast<uint8_t>((tmp.state_[i] >> 16u) & 0xFFu);
+        out[i * 4 + 2] = static_cast<uint8_t>((tmp.state_[i] >> 8u) & 0xFFu);
+        out[i * 4 + 3] = static_cast<uint8_t>(tmp.state_[i] & 0xFFu);
     }
     return out;
 }

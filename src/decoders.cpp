@@ -25,22 +25,6 @@ namespace {
     return -1;
 }
 
-[[nodiscard]] consteval std::array<int8_t, 256> build_b64_table() noexcept {
-    std::array<int8_t, 256> tbl{};
-    for (int8_t& v : tbl) v = -1;
-    for (uint8_t c = 'A'; c <= 'Z'; ++c) tbl[c] = static_cast<int8_t>(c - 'A');
-    for (uint8_t c = 'a'; c <= 'z'; ++c) tbl[c] = static_cast<int8_t>(26 + (c - 'a'));
-    for (uint8_t c = '0'; c <= '9'; ++c) tbl[c] = static_cast<int8_t>(52 + (c - '0'));
-    tbl[static_cast<uint8_t>('+')] = 62;
-    tbl[static_cast<uint8_t>('-')] = 62;  // URL-safe Base64
-    tbl[static_cast<uint8_t>('/')] = 63;
-    tbl[static_cast<uint8_t>('_')] = 63;  // URL-safe Base64
-    tbl[static_cast<uint8_t>('=')] = 64;  // Padding marker
-    return tbl;
-}
-
-inline constexpr std::array<int8_t, 256> kB64Table = build_b64_table();
-
 [[nodiscard]] constexpr bool is_token_char(uint8_t b) noexcept {
     return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') ||
            b == '+' || b == '/' || b == '=' || b == '_' || b == '-' || b == '.';
@@ -91,13 +75,49 @@ inline constexpr double kLog2Window =
     ce_ln(static_cast<double>(SlidingEntropyMonitor::kWindowSize)) *
     1.442695040888963407359924681001892137;
 
+void emit_utf8_codepoint(
+    uint32_t cp,
+    void (*emit_byte)(void*, uint8_t) noexcept,
+    void* ctx
+) noexcept {
+    if (!emit_byte) return;
+    if (cp < 0x80u) {
+        emit_byte(ctx, static_cast<uint8_t>(cp));
+    } else if (cp < 0x800u) {
+        emit_byte(ctx, static_cast<uint8_t>(0xC0u | (cp >> 6u)));
+        emit_byte(ctx, static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        emit_byte(ctx, static_cast<uint8_t>(0xE0u | (cp >> 12u)));
+        emit_byte(ctx, static_cast<uint8_t>(0x80u | ((cp >> 6u) & 0x3Fu)));
+        emit_byte(ctx, static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        emit_byte(ctx, static_cast<uint8_t>(0xF0u | (cp >> 18u)));
+        emit_byte(ctx, static_cast<uint8_t>(0x80u | ((cp >> 12u) & 0x3Fu)));
+        emit_byte(ctx, static_cast<uint8_t>(0x80u | ((cp >> 6u) & 0x3Fu)));
+        emit_byte(ctx, static_cast<uint8_t>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
 }  // namespace
 
 // ============================================================================
 // Lane 1 & 2: Utf8TagStripDecoder
 // ============================================================================
 
+void Utf8TagStripDecoder::flush_pending_hi(const Callbacks& cb) noexcept {
+    if (hi_raw_len_ > 0) {
+        if (cb.on_clean_byte) {
+            for (uint8_t i = 0; i < hi_raw_len_; ++i) {
+                cb.on_clean_byte(cb.ctx, hi_raw_buf_[i]);
+            }
+        }
+        hi_raw_len_ = 0;
+    }
+    pending_hi_surrogate_ = 0;
+}
+
 void Utf8TagStripDecoder::flush_raw_invalid(const Callbacks& cb) noexcept {
+    flush_pending_hi(cb);
     if (cb.on_clean_byte) {
         for (uint8_t i = 0; i < raw_len_; ++i) {
             cb.on_clean_byte(cb.ctx, raw_buf_[i]);
@@ -109,6 +129,54 @@ void Utf8TagStripDecoder::flush_raw_invalid(const Callbacks& cb) noexcept {
 }
 
 void Utf8TagStripDecoder::emit_codepoint(uint32_t cp, const Callbacks& cb) noexcept {
+    // Recombine CESU-8 / WTF-8 surrogate pairs (e.g. U+DB40 + U+DCxx -> U+E00xx Unicode Tag)
+    if (pending_hi_surrogate_ != 0) {
+        if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            const uint32_t combined =
+                0x10000u +
+                ((static_cast<uint32_t>(pending_hi_surrogate_) - 0xD800u) << 10u) +
+                (cp - 0xDC00u);
+            pending_hi_surrogate_ = 0;
+            if (combined >= 0xE0000u && combined <= 0xE007Fu) {
+                hi_raw_len_ = 0;
+                if (cb.on_covert_codepoint) {
+                    cb.on_covert_codepoint(cb.ctx, combined, true);
+                }
+                if (combined >= 0xE0020u && combined <= 0xE007Eu && cb.on_tag_ascii) {
+                    cb.on_tag_ascii(cb.ctx, static_cast<uint8_t>(combined - 0xE0000u));
+                }
+                return;
+            }
+            if (is_covert_invisible_cp(combined)) {
+                hi_raw_len_ = 0;
+                if (cb.on_covert_codepoint) {
+                    cb.on_covert_codepoint(cb.ctx, combined, false);
+                }
+                return;
+            }
+            if (cb.on_clean_byte) {
+                for (uint8_t i = 0; i < hi_raw_len_; ++i) {
+                    cb.on_clean_byte(cb.ctx, hi_raw_buf_[i]);
+                }
+                for (uint8_t i = 0; i < raw_len_; ++i) {
+                    cb.on_clean_byte(cb.ctx, raw_buf_[i]);
+                }
+            }
+            hi_raw_len_ = 0;
+            return;
+        }
+        flush_pending_hi(cb);
+    }
+
+    if (cp >= 0xD800u && cp <= 0xDBFFu) {
+        pending_hi_surrogate_ = static_cast<uint16_t>(cp);
+        hi_raw_len_ = raw_len_;
+        for (uint8_t i = 0; i < raw_len_; ++i) {
+            hi_raw_buf_[i] = raw_buf_[i];
+        }
+        return;
+    }
+
     if (cp >= 0xE0000u && cp <= 0xE007Fu) {
         if (cb.on_covert_codepoint) {
             cb.on_covert_codepoint(cb.ctx, cp, true);
@@ -151,6 +219,9 @@ void Utf8TagStripDecoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
     }
 
     if (byte < 0x80u) {
+        if (pending_hi_surrogate_ != 0) {
+            flush_pending_hi(cb);
+        }
         if (cb.on_clean_byte) {
             cb.on_clean_byte(cb.ctx, byte);
         }
@@ -173,6 +244,9 @@ void Utf8TagStripDecoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
         raw_buf_[0] = byte;
         raw_len_ = 1;
     } else {
+        if (pending_hi_surrogate_ != 0) {
+            flush_pending_hi(cb);
+        }
         if (cb.on_clean_byte) {
             cb.on_clean_byte(cb.ctx, byte);
         }
@@ -180,6 +254,9 @@ void Utf8TagStripDecoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
 }
 
 void Utf8TagStripDecoder::finish(const Callbacks& cb) noexcept {
+    if (hi_raw_len_ > 0) {
+        flush_pending_hi(cb);
+    }
     if (raw_len_ > 0) {
         flush_raw_invalid(cb);
     }
@@ -219,9 +296,13 @@ void JsonUnicodeDecoder::emit_unit(uint16_t unit, const Callbacks& cb) noexcept 
                 }
                 return;
             }
-            if (is_covert_invisible_cp(cp) && cb.on_covert_codepoint) {
-                cb.on_covert_codepoint(cb.ctx, cp, false);
+            if (is_covert_invisible_cp(cp)) {
+                if (cb.on_covert_codepoint) {
+                    cb.on_covert_codepoint(cb.ctx, cp, false);
+                }
+                return;
             }
+            emit_utf8_codepoint(cp, cb.on_decoded_byte, cb.ctx);
             return;
         }
         // Unpaired high surrogate: discard pending and handle current unit normally
@@ -240,11 +321,7 @@ void JsonUnicodeDecoder::emit_unit(uint16_t unit, const Callbacks& cb) noexcept 
         return;
     }
 
-    if (unit < 0x80u) {
-        if (cb.on_decoded_byte) {
-            cb.on_decoded_byte(cb.ctx, static_cast<uint8_t>(unit));
-        }
-    }
+    emit_utf8_codepoint(unit, cb.on_decoded_byte, cb.ctx);
 }
 
 void JsonUnicodeDecoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
@@ -268,14 +345,32 @@ void JsonUnicodeDecoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
                 pending_raw_[pending_len_++] = byte;
                 hex_len_ = 0;
                 hex_val_ = 0;
+            } else if (byte == '/' || byte == '"' || byte == 't' ||
+                       byte == 'n' || byte == 'r' || byte == 'f' || byte == 'b') {
+                // RFC 8259 standard JSON string escapes (closes \/, \t, \n evasion differentials)
+                pending_hi_surrogate_ = 0;
+                pending_len_ = 0;
+                state_ = State::Normal;
+                uint8_t decoded = byte;
+                if (byte == 't') decoded = '\t';
+                else if (byte == 'n') decoded = '\n';
+                else if (byte == 'r') decoded = '\r';
+                else if (byte == 'f') decoded = '\f';
+                else if (byte == 'b') decoded = '\b';
+                if (cb.on_decoded_byte) {
+                    cb.on_decoded_byte(cb.ctx, decoded);
+                }
+            } else if (byte == '\\') {
+                // Preserve pending_hi_surrogate_ across '\\' so double-escaped JSON-in-JSON
+                // surrogate pairs (\\uDB40\\uDCxx) still recombine into Unicode Tags!
+                flush_pending(cb);
+                state_ = State::SawBackslash;
+                pending_raw_[0] = '\\';
+                pending_len_ = 1;
             } else {
                 pending_hi_surrogate_ = 0;
                 flush_pending(cb);
-                if (byte == '\\') {
-                    state_ = State::SawBackslash;
-                    pending_raw_[0] = '\\';
-                    pending_len_ = 1;
-                } else if (cb.on_decoded_byte) {
+                if (cb.on_decoded_byte) {
                     cb.on_decoded_byte(cb.ctx, byte);
                 }
             }
@@ -317,56 +412,39 @@ void JsonUnicodeDecoder::finish(const Callbacks& cb) noexcept {
 // ============================================================================
 
 void PhasedBase64Decoder::reset() noexcept {
-    reset_run();
-}
-
-void PhasedBase64Decoder::reset_run() noexcept {
     for (uint8_t p = 0; p < 4; ++p) {
         phases_[p].skip_remaining = p;
         phases_[p].qlen = 0;
+        phases_[p].emitted_since_delim = false;
     }
 }
 
-void PhasedBase64Decoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
-    const int8_t val = kB64Table[byte];
-    if (val < 0) {
-        reset_run();
-        // Emit a delimiter byte (0x00) to break spurious cross-run matches
+void PhasedBase64Decoder::flush_partial(
+    PhaseState& st,
+    uint8_t p,
+    const Callbacks& cb
+) noexcept {
+    flush_partial_fast(st, p, [&cb](uint8_t ph, uint8_t b) noexcept {
         if (cb.on_phase_byte) {
-            for (uint8_t p = 0; p < 4; ++p) {
-                cb.on_phase_byte(cb.ctx, p, 0x00u);
-            }
+            cb.on_phase_byte(cb.ctx, ph, b);
         }
-        return;
-    }
+    });
+}
 
+void PhasedBase64Decoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
+    feed_fast(byte, [&cb](uint8_t ph, uint8_t b) noexcept {
+        if (cb.on_phase_byte) {
+            cb.on_phase_byte(cb.ctx, ph, b);
+        }
+    });
+}
+
+void PhasedBase64Decoder::finish(const Callbacks& cb) noexcept {
     for (uint8_t p = 0; p < 4; ++p) {
         PhaseState& st = phases_[p];
-        if (st.skip_remaining > 0) {
-            --st.skip_remaining;
-            continue;
-        }
-        st.qvals[st.qlen++] = static_cast<uint8_t>(val);
-        if (st.qlen == 4) {
-            const uint8_t v0 = st.qvals[0];
-            const uint8_t v1 = st.qvals[1];
-            const uint8_t v2 = st.qvals[2];
-            const uint8_t v3 = st.qvals[3];
-            st.qlen = 0;
-
-            if (v0 < 64u && v1 < 64u) {
-                const uint8_t b0 = static_cast<uint8_t>((v0 << 2u) | (v1 >> 4u));
-                if (cb.on_phase_byte) cb.on_phase_byte(cb.ctx, p, b0);
-                if (v2 < 64u) {
-                    const uint8_t b1 = static_cast<uint8_t>((v1 << 4u) | (v2 >> 2u));
-                    if (cb.on_phase_byte) cb.on_phase_byte(cb.ctx, p, b1);
-                    if (v3 < 64u) {
-                        const uint8_t b2 = static_cast<uint8_t>((v2 << 6u) | v3);
-                        if (cb.on_phase_byte) cb.on_phase_byte(cb.ctx, p, b2);
-                    }
-                }
-            }
-        }
+        flush_partial(st, p, cb);
+        st.skip_remaining = p;
+        st.emitted_since_delim = false;
     }
 }
 
@@ -382,6 +460,7 @@ void UrlHexDecoder::flush_pending(const Callbacks& cb) noexcept {
     }
     pending_len_ = 0;
     first_nibble_ = 0;
+    redecode_active_ = false;
     state_ = State::Normal;
 }
 
@@ -421,6 +500,15 @@ void UrlHexDecoder::feed(uint8_t byte, const Callbacks& cb) noexcept {
                     static_cast<uint8_t>((first_nibble_ << 4u) | static_cast<uint8_t>(nib));
                 pending_len_ = 0;
                 first_nibble_ = 0;
+                if (decoded == '%' && !redecode_active_) {
+                    // Bounded 2-layer URL percent decoding (closes %25XX double-encoding bypasses)
+                    redecode_active_ = true;
+                    state_ = State::PctHex1;
+                    pending_raw_[0] = '%';
+                    pending_len_ = 1;
+                    return;
+                }
+                redecode_active_ = false;
                 state_ = State::Normal;
                 if (cb.on_decoded_byte) {
                     cb.on_decoded_byte(cb.ctx, decoded);
@@ -486,8 +574,10 @@ void UrlHexDecoder::finish(const Callbacks& cb) noexcept {
 // ============================================================================
 
 void SlidingEntropyMonitor::reset_token_run() noexcept {
-    ring_.fill(0);
-    freq_.fill(0);
+    // O(run_len_) sparse clearing instead of 304-byte memset on every word boundary.
+    for (std::size_t i = 0; i < run_len_; ++i) {
+        freq_[ring_[i]] = 0;
+    }
     ring_pos_ = 0;
     run_len_ = 0;
     sum_c_log2_c_q32_ = 0;
@@ -537,11 +627,14 @@ bool SlidingEntropyMonitor::feed(uint8_t byte, double threshold_bits) noexcept {
         const double mean_clog2c =
             (static_cast<double>(sum_c_log2_c_q32_) * kInvScale) /
             static_cast<double>(kWindowSize);
-        const double entropy = kLog2Window - mean_clog2c;
+        const double entropy = std::max(0.0, kLog2Window - mean_clog2c);
         if (entropy > peak_bits_) {
             peak_bits_ = entropy;
         }
-        if (entropy >= threshold_bits && !triggered_) {
+        // Fail-closed: treat NaN threshold as default rather than disabling entropy detection.
+        const double eff_threshold =
+            std::isnan(threshold_bits) ? kDefaultThresholdBits : threshold_bits;
+        if (entropy >= eff_threshold && !triggered_) {
             triggered_ = true;
             return true;
         }

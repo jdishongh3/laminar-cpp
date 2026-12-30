@@ -73,6 +73,23 @@ public:
     [[nodiscard]] uint16_t rule_id_entropy() const noexcept { return rid_entropy_; }
     [[nodiscard]] uint16_t rule_id_trajectory() const noexcept { return rid_trajectory_; }
 
+    // Flat multi-DFA hot-path acceleration accessors (populated by finalize()).
+    [[nodiscard]] uint32_t dfa_start_leave_mask(uint8_t byte) const noexcept {
+        return dfa_start_leave_mask_[byte];
+    }
+    [[nodiscard]] const uint16_t* flat_dfa_next_data() const noexcept {
+        return flat_dfa_next_.data();
+    }
+    [[nodiscard]] const uint8_t* flat_dfa_accept_data() const noexcept {
+        return flat_dfa_accept_.data();
+    }
+    [[nodiscard]] const uint32_t* dfa_base_offsets() const noexcept {
+        return dfa_base_offset_.data();
+    }
+    [[nodiscard]] const uint16_t* dfa_start_states() const noexcept {
+        return dfa_start_state_.data();
+    }
+
     // Convenience monolithic inspection helper.
     [[nodiscard]] SessionVerdict inspect_all(
         std::span<const uint8_t> data,
@@ -85,10 +102,17 @@ public:
     ) const;
 
 private:
+    static constexpr std::size_t kMaxInlineDfas = 26;
+
     std::vector<RuleDescriptor> rules_;
     AhoCorasick ac_;
     std::vector<CompiledDfa> dfas_;
     std::vector<uint16_t> dfa_rule_ids_;
+    std::vector<uint16_t> flat_dfa_next_;
+    std::vector<uint8_t> flat_dfa_accept_;
+    std::array<uint32_t, kMaxInlineDfas> dfa_base_offset_{};
+    std::array<uint16_t, kMaxInlineDfas> dfa_start_state_{};
+    std::array<uint32_t, 256> dfa_start_leave_mask_{};
     uint16_t rid_unicode_tag_ = 0xFFFF;
     uint16_t rid_bidi_zw_ = 0xFFFF;
     uint16_t rid_entropy_ = 0xFFFF;
@@ -102,6 +126,7 @@ private:
 class LaminarSession {
 public:
     static constexpr std::size_t kScannerLaneCount = 9;  // LaneId 0..8
+    static constexpr std::size_t kInlineDfaCap = 26;
 
     explicit LaminarSession(const LaminarEngine& engine);
 
@@ -129,14 +154,14 @@ public:
     [[nodiscard]] bool context_tainted() const noexcept { return context_tainted_; }
 
 private:
-    // Hot-path flat automaton state per lane (zero pointer chasing, O(1) copy-on-divergence).
-    static constexpr std::size_t kInlineDfaCap = 16;
-
+    // Hot-path flat automaton state per lane (exact 64-byte cache line for O(1) copy-on-divergence).
     struct alignas(kCacheLineSize) LaneScanner {
         uint32_t ac_state = 0;
+        uint32_t dfa_matched_mask = 0;
+        uint32_t dfa_active_mask = 0;
         std::array<uint16_t, kInlineDfaCap> dfa_states{};
-        uint16_t dfa_matched_mask = 0;
     };
+    static_assert(sizeof(LaneScanner) == kCacheLineSize, "LaneScanner must fit in one 64-byte cache line");
 
     void feed_lane_byte(LaneId lane, uint8_t byte) noexcept;
     void diverge_lane_from_raw(LaneId lane) noexcept;

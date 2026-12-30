@@ -124,6 +124,8 @@ ByteClass make_escape_class(char esc) {
 
 class RegexParser {
 public:
+    static constexpr uint32_t kMaxParseDepth = 64;
+
     RegexParser(std::string_view pat, bool case_insensitive)
         : pat_(pat), ci_(case_insensitive) {}
 
@@ -245,9 +247,9 @@ private:
         }
         uint32_t val = 0;
         while (!eof() && std::isdigit(static_cast<unsigned char>(peek()))) {
-            val = val * 10u + static_cast<uint32_t>(get() - '0');
-            if (val > 256u) {
-                return false;
+            const uint32_t digit = static_cast<uint32_t>(get() - '0');
+            if (val < 1000000u) {
+                val = val * 10u + digit;
             }
         }
         out = val;
@@ -256,7 +258,13 @@ private:
 
     std::unique_ptr<AstNode> parse_atom() {
         const char c = get();
+        if (c == '*' || c == '+' || c == '?') {
+            throw std::invalid_argument("Unexpected quantifier without preceding atom");
+        }
         if (c == '(') {
+            if (++depth_ > kMaxParseDepth) {
+                throw std::invalid_argument("Regex nesting depth exceeds safe limit");
+            }
             // Support non-capturing (?:...) cleanly
             if (pos_ + 1 < pat_.size() && pat_[pos_] == '?' && pat_[pos_ + 1] == ':') {
                 pos_ += 2;
@@ -265,6 +273,7 @@ private:
             if (eof() || get() != ')') {
                 throw std::invalid_argument("Unclosed '(' in regex pattern");
             }
+            --depth_;
             return inner;
         }
         if (c == '[') {
@@ -298,6 +307,21 @@ private:
         return node;
     }
 
+    static bool is_shorthand_escape(char esc) noexcept {
+        return esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S';
+    }
+
+    static uint8_t decode_single_class_escape(char esc) noexcept {
+        switch (esc) {
+            case 'n': return '\n';
+            case 'r': return '\r';
+            case 't': return '\t';
+            case 'f': return '\f';
+            case 'v': return '\v';
+            default:  return static_cast<uint8_t>(esc);
+        }
+    }
+
     std::unique_ptr<AstNode> parse_char_class() {
         bool negate = false;
         if (!eof() && peek() == '^') {
@@ -309,30 +333,37 @@ private:
         while (!eof() && (first || peek() != ']')) {
             first = false;
             const char ch = get();
+            uint8_t lo = 0;
             if (ch == '\\') {
                 if (eof()) {
                     throw std::invalid_argument("Unterminated escape in character class");
                 }
                 const char esc = get();
-                if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
+                if (is_shorthand_escape(esc)) {
                     bc.merge(make_escape_class(esc));
                     continue;
                 }
-                uint8_t lo = static_cast<uint8_t>(esc);
-                if (esc == 'n') lo = '\n';
-                else if (esc == 'r') lo = '\r';
-                else if (esc == 't') lo = '\t';
-                bc.set(lo);
-                continue;
+                lo = decode_single_class_escape(esc);
+            } else {
+                lo = static_cast<uint8_t>(ch);
             }
-            const uint8_t lo = static_cast<uint8_t>(ch);
+
             if (!eof() && peek() == '-' && pos_ + 1 < pat_.size() && pat_[pos_ + 1] != ']') {
                 get();  // consume '-'
-                char end_ch = get();
-                if (end_ch == '\\' && !eof()) {
-                    end_ch = get();
+                const char end_ch = get();
+                uint8_t hi = 0;
+                if (end_ch == '\\') {
+                    if (eof()) {
+                        throw std::invalid_argument("Unterminated escape in character class range");
+                    }
+                    const char esc_hi = get();
+                    if (is_shorthand_escape(esc_hi)) {
+                        throw std::invalid_argument("Shorthand escape cannot terminate character range");
+                    }
+                    hi = decode_single_class_escape(esc_hi);
+                } else {
+                    hi = static_cast<uint8_t>(end_ch);
                 }
-                const uint8_t hi = static_cast<uint8_t>(end_ch);
                 if (lo > hi) {
                     throw std::invalid_argument("Invalid descending range in character class");
                 }
@@ -358,6 +389,7 @@ private:
 
     std::string_view pat_;
     std::size_t pos_ = 0;
+    uint32_t depth_ = 0;
     bool ci_ = false;
 };
 
@@ -375,7 +407,12 @@ struct NfaFragment {
 
 class NfaBuilder {
 public:
+    explicit NfaBuilder(std::size_t max_states = 16384u) : max_states_(max_states) {}
+
     uint32_t add_state() {
+        if (states_.size() >= max_states_) {
+            throw std::invalid_argument("NFA state budget exceeded while compiling regex pattern");
+        }
         const uint32_t id = static_cast<uint32_t>(states_.size());
         states_.emplace_back();
         return id;
@@ -455,6 +492,7 @@ public:
         throw std::invalid_argument("Unknown AST node kind");
     }
 
+    std::size_t max_states_ = 16384u;
     std::vector<NfaState> states_;
 };
 
@@ -520,11 +558,21 @@ CompiledDfa CompiledDfa::compile(std::string_view pattern, DfaCompileOptions opt
     if (pattern.empty()) {
         throw std::invalid_argument("Regex pattern cannot be empty");
     }
+    if (options.max_dfa_states == 0) {
+        throw std::invalid_argument("max_dfa_states must be >= 1");
+    }
+    // Clamp below kDeadState - 1 so local dead-row mapping never collides with kDeadState (0xFFFF).
+    const uint32_t effective_max_dfa =
+        std::min<uint32_t>(options.max_dfa_states, static_cast<uint32_t>(CompiledDfa::kDeadState - 1u));
+    const std::size_t max_nfa_states = std::min<std::size_t>(
+        8192u,
+        std::max<std::size_t>(512u, static_cast<std::size_t>(effective_max_dfa) / 2u)
+    );
 
     RegexParser parser(pattern, options.case_insensitive);
     auto ast = parser.parse();
 
-    NfaBuilder builder;
+    NfaBuilder builder(max_nfa_states);
     NfaFragment frag = builder.build(*ast);
 
     if (options.unanchored) {
@@ -550,6 +598,7 @@ CompiledDfa CompiledDfa::compile(std::string_view pattern, DfaCompileOptions opt
     dfa.pattern_ = std::string(pattern);
     dfa.nfa_states_ = nfa_n;
     dfa.start_state_ = 0;
+    dfa.unanchored_ = options.unanchored;
 
     std::unordered_map<BitSet, uint16_t, BitSetHash> state_map;
     std::vector<BitSet> dfa_sets;
@@ -561,6 +610,7 @@ CompiledDfa CompiledDfa::compile(std::string_view pattern, DfaCompileOptions opt
     first_row.next.fill(kDeadState);
     first_row.accepting = bitset_test(start_set, frag.accept) ? 1 : 0;
     dfa.rows_.push_back(first_row);
+    dfa.accepting_.push_back(first_row.accepting);
     bfs.push(0);
 
     std::array<BitSet, 256> moves;
@@ -624,7 +674,7 @@ CompiledDfa CompiledDfa::compile(std::string_view pattern, DfaCompileOptions opt
             if (sm_it != state_map.end()) {
                 target_id = sm_it->second;
             } else {
-                if (dfa.rows_.size() >= options.max_dfa_states) {
+                if (dfa.rows_.size() >= effective_max_dfa) {
                     throw std::invalid_argument(
                         "DFA state budget exceeded while compiling regex pattern"
                     );
@@ -636,6 +686,7 @@ CompiledDfa CompiledDfa::compile(std::string_view pattern, DfaCompileOptions opt
                 new_row.next.fill(kDeadState);
                 new_row.accepting = bitset_test(closed, frag.accept) ? 1 : 0;
                 dfa.rows_.push_back(new_row);
+                dfa.accepting_.push_back(new_row.accepting);
                 bfs.push(target_id);
             }
             row_cache.emplace(moves[b], target_id);
@@ -649,14 +700,22 @@ CompiledDfa CompiledDfa::compile(std::string_view pattern, DfaCompileOptions opt
 bool CompiledDfa::matches(std::span<const uint8_t> data) const noexcept {
     if (rows_.empty()) return false;
     uint16_t st = start_state_;
-    if (rows_[st].accepting != 0) return true;
+    const uint8_t* acc = accepting_.data();
     const DfaStateRow* table = rows_.data();
+    if (unanchored_) {
+        if (acc[st] != 0) return true;
+        for (uint8_t b : data) {
+            st = table[st].next[b];
+            if (st == kDeadState) return false;
+            if (acc[st] != 0) return true;
+        }
+        return false;
+    }
     for (uint8_t b : data) {
         st = table[st].next[b];
         if (st == kDeadState) return false;
-        if (table[st].accepting != 0) return true;
     }
-    return false;
+    return acc[st] != 0;
 }
 
 bool CompiledDfa::matches(std::string_view text) const noexcept {

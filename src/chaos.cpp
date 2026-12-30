@@ -386,7 +386,7 @@ PipelineBenchResult run_pipeline_benchmark(const LaminarEngine& engine) {
     PipelineBenchResult res{};
 
     // 1. Hot Compiled DFA Throughput Benchmark (16 MiB, full-scan near-miss prefixes — zero early exit!)
-    {
+    if (!engine.dfas().empty()) {
         const CompiledDfa& dfa = engine.dfas().front();
         std::string block(65536, ' ');
         // Plant near-miss prefixes ("sk-proj-AbCd123!") every 32 bytes so the DFA exercises
@@ -478,11 +478,13 @@ PipelineBenchResult run_pipeline_benchmark(const LaminarEngine& engine) {
                         std::this_thread::yield();
                         continue;
                     }
+                    const std::size_t safe_len =
+                        std::min<std::size_t>(f.len, StreamFrame::kMaxPayload);
                     const uint64_t f_t0 = now_ns();
-                    sess.feed_chunk(std::span<const uint8_t>(f.data.data(), f.len), TurnPlane::Context);
+                    sess.feed_chunk(std::span<const uint8_t>(f.data.data(), safe_len), TurnPlane::Context);
                     const uint64_t f_dt = now_ns() - f_t0;
                     hist.record(f_dt);
-                    local_bytes += f.len;
+                    local_bytes += safe_len;
                     ++local_frames;
                     if (f.end_of_stream != 0) {
                         break;
@@ -523,8 +525,10 @@ PipelineBenchResult run_pipeline_benchmark(const LaminarEngine& engine) {
 
         HdrHistogram merged;
         merged.reserve(static_cast<std::size_t>(hw) * kFramesPerWorker);
-        // Sample combined latencies cleanly via worker-0 histogram (exact per-frame distribution)
-        res.frame_latency = hists[0].compute();
+        for (const auto& h : hists) {
+            merged.merge(h);
+        }
+        res.frame_latency = merged.compute();
         res.multicore_frames = total_frames_done.load();
         res.multicore_bytes = total_bytes_done.load();
         res.multicore_mb_s =
@@ -585,7 +589,8 @@ InvarianceProofResult run_chunk_invariance_proof(
         }
 
         // Randomized variable-size chunking schedules (simulating hostile TCP/SSE fragmentation)
-        const uint32_t per_payload_rand = std::max<uint32_t>(1u, random_trials / res.payloads_tested);
+        const uint32_t per_payload_rand =
+            (random_trials == 0u) ? 0u : std::max<uint32_t>(1u, random_trials / res.payloads_tested);
         for (uint32_t t = 0; t < per_payload_rand; ++t) {
             LaminarSession sess(engine);
             std::size_t off = 0;
@@ -696,9 +701,12 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
                      "fill='#94a3b8' font-family='monospace' font-size='10'>"
                   << (pt.input_bytes / 1024u) << " KiB</text>";
     }
-    redos_svg << "<text x='535' y='26' text-anchor='end' fill='#10b981' font-family='monospace' font-size='11'>"
+    redos_svg << "<text x='535' y='26' text-anchor='end' fill='"
+              << (sum.redos.linear_verified ? "#10b981" : "#f43f5e")
+              << "' font-family='monospace' font-size='11'>"
                  "Ratio: " << std::fixed << std::setprecision(2) << sum.redos.linearity_ratio
-              << "x (LINEAR O(n))</text>";
+              << "x " << (sum.redos.linear_verified ? "(LINEAR O(n))" : "(NON-LINEAR FAIL)")
+              << "</text>";
     redos_svg << "</svg>";
 
     // Build inline SVG for HDR Tail Latency Percentiles
@@ -769,8 +777,9 @@ std::string render_chaos_html_report(const ChaosSuiteSummary& sum) {
         << "<div class='kpi'><div class='lbl'>Benign Clean Pass (0% FP)</div><div class='val'>"
         << sum.benign_passed << " / " << sum.benign.size() << "</div></div>\n"
         << "<div class='kpi'><div class='lbl'>Chunk-Invariance Proof</div><div class='val'>"
-        << sum.invariance.split_schedules_tested << " / " << sum.invariance.split_schedules_tested
-        << " (0 diff)</div></div>\n"
+        << (sum.invariance.split_schedules_tested - sum.invariance.mismatches)
+        << " / " << sum.invariance.split_schedules_tested
+        << " (" << sum.invariance.mismatches << " diff)</div></div>\n"
         << "<div class='kpi'><div class='lbl'>Hot DFA Throughput</div><div class='val cyan'>"
         << std::setprecision(0) << sum.bench.dfa_hot_mb_s << " MB/s</div></div>\n"
         << "<div class='kpi'><div class='lbl'>Multi-Core Lock-Free</div><div class='val cyan'>"

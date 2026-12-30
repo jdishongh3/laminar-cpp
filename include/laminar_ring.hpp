@@ -56,9 +56,14 @@ public:
     }
 
     [[nodiscard]] std::size_t approx_size() const noexcept {
-        const uint64_t t = tail_.load(std::memory_order_acquire);
         const uint64_t h = head_.load(std::memory_order_acquire);
-        return static_cast<std::size_t>(t - h);
+        const uint64_t t = tail_.load(std::memory_order_acquire);
+        if (t < h) {
+            return 0;
+        }
+        const uint64_t diff = t - h;
+        const uint64_t cap = static_cast<uint64_t>(Capacity);
+        return static_cast<std::size_t>(diff > cap ? cap : diff);
     }
 
     [[nodiscard]] static constexpr std::size_t capacity() noexcept { return Capacity; }

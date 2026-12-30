@@ -13,7 +13,9 @@ uint16_t LaminarEngine::add_literal_rule(
     Action action,
     bool case_insensitive
 ) {
-    // Allow multiple literal patterns to share the same rule name if already registered, or create new
+    if (rules_.size() >= 0xFFFEu) {
+        throw std::length_error("LaminarEngine rule capacity exceeded");
+    }
     const uint16_t id = static_cast<uint16_t>(rules_.size());
     rules_.push_back(RuleDescriptor{
         id,
@@ -37,6 +39,17 @@ uint16_t LaminarEngine::add_dfa_rule(
     Action action,
     bool case_insensitive
 ) {
+    if (rules_.size() >= 0xFFFEu) {
+        throw std::length_error("LaminarEngine rule capacity exceeded");
+    }
+    if (dfas_.size() >= LaminarSession::kInlineDfaCap) {
+        throw std::length_error("LaminarEngine DFA rule count exceeds inline lane capacity");
+    }
+    DfaCompileOptions opts{};
+    opts.case_insensitive = case_insensitive;
+    opts.unanchored = true;
+    CompiledDfa compiled = CompiledDfa::compile(regex_pattern, opts);
+
     const uint16_t id = static_cast<uint16_t>(rules_.size());
     rules_.push_back(RuleDescriptor{
         id,
@@ -47,10 +60,7 @@ uint16_t LaminarEngine::add_dfa_rule(
         true,
         false,
     });
-    DfaCompileOptions opts{};
-    opts.case_insensitive = case_insensitive;
-    opts.unanchored = true;
-    dfas_.push_back(CompiledDfa::compile(regex_pattern, opts));
+    dfas_.push_back(std::move(compiled));
     dfa_rule_ids_.push_back(id);
     finalized_ = false;
     return id;
@@ -62,6 +72,9 @@ uint16_t LaminarEngine::register_builtin_rule(
     Severity severity,
     Action action
 ) {
+    if (rules_.size() >= 0xFFFEu) {
+        throw std::length_error("LaminarEngine rule capacity exceeded");
+    }
     const uint16_t id = static_cast<uint16_t>(rules_.size());
     rules_.push_back(RuleDescriptor{
         id,
@@ -77,6 +90,71 @@ uint16_t LaminarEngine::register_builtin_rule(
 
 void LaminarEngine::finalize() {
     ac_.compile();
+
+    // Pack all DFAs into a single contiguous power-of-2 (256-entry stride) transition table
+    // and compute the 256-byte L1-hot start-state leave bitmask for O(1) hot-path skipping.
+    flat_dfa_next_.clear();
+    flat_dfa_accept_.clear();
+    dfa_base_offset_.fill(0u);
+    dfa_start_state_.fill(0u);
+    dfa_start_leave_mask_.fill(0u);
+
+    std::size_t total_rows = 0;
+    for (const auto& d : dfas_) {
+        total_rows += d.state_count() + 1u;
+    }
+    flat_dfa_next_.reserve(total_rows * 256u);
+    flat_dfa_accept_.reserve(total_rows);
+
+    for (std::size_t i = 0; i < dfas_.size() && i < kMaxInlineDfas; ++i) {
+        const CompiledDfa& d = dfas_[i];
+        const std::size_t n_states = d.state_count();
+        const uint32_t base = static_cast<uint32_t>(flat_dfa_accept_.size());
+        dfa_base_offset_[i] = base;
+        dfa_start_state_[i] = d.start_state();
+
+        bool has_dead = false;
+        for (std::size_t s = 0; s < n_states && !has_dead; ++s) {
+            for (std::size_t b = 0; b < 256u; ++b) {
+                if (d.step(static_cast<uint16_t>(s), static_cast<uint8_t>(b)) == CompiledDfa::kDeadState) {
+                    has_dead = true;
+                    break;
+                }
+            }
+        }
+
+        const uint16_t dead_local = static_cast<uint16_t>(n_states);
+        const std::size_t row_count = n_states + (has_dead ? 1u : 0u);
+        flat_dfa_next_.resize((static_cast<std::size_t>(base) + row_count) * 256u, dead_local);
+        flat_dfa_accept_.resize(static_cast<std::size_t>(base) + row_count, 0u);
+
+        for (std::size_t s = 0; s < n_states; ++s) {
+            const uint16_t st = static_cast<uint16_t>(s);
+            flat_dfa_accept_[base + s] = d.is_accepting(st) ? 1u : 0u;
+            uint16_t* row_dst = flat_dfa_next_.data() + (static_cast<std::size_t>(base) + s) * 256u;
+            for (std::size_t b = 0; b < 256u; ++b) {
+                const uint16_t nxt = d.step(st, static_cast<uint8_t>(b));
+                row_dst[b] = (nxt == CompiledDfa::kDeadState) ? dead_local : nxt;
+            }
+        }
+        if (has_dead) {
+            flat_dfa_accept_[base + dead_local] = 0u;
+            uint16_t* dead_dst =
+                flat_dfa_next_.data() + (static_cast<std::size_t>(base) + dead_local) * 256u;
+            std::fill(dead_dst, dead_dst + 256u, dead_local);
+        }
+
+        const uint16_t st0 = d.start_state();
+        const bool st0_acc = d.is_accepting(st0);
+        const uint16_t* row0 = flat_dfa_next_.data() + (static_cast<std::size_t>(base) + st0) * 256u;
+        const uint32_t bit = uint32_t{1} << i;
+        for (std::size_t b = 0; b < 256u; ++b) {
+            if (st0_acc || row0[b] != st0) {
+                dfa_start_leave_mask_[b] |= bit;
+            }
+        }
+    }
+
     finalized_ = true;
 }
 
@@ -101,6 +179,8 @@ LaminarEngine LaminarEngine::build_default() {
 
     eng.add_literal_rule("PEM_PRIVATE_KEY", "SecretExfil", "-----begin private key-----", Severity::Critical, Action::Block, true);
     eng.add_literal_rule("PEM_RSA_KEY", "SecretExfil", "-----begin rsa private key-----", Severity::Critical, Action::Block, true);
+    eng.add_literal_rule("PEM_EC_KEY", "SecretExfil", "-----begin ec private key-----", Severity::Critical, Action::Block, true);
+    eng.add_literal_rule("PEM_ENCRYPTED_KEY", "SecretExfil", "-----begin encrypted private key-----", Severity::Critical, Action::Block, true);
     eng.add_literal_rule("PEM_OPENSSH_KEY", "SecretExfil", "-----begin openssh private key-----", Severity::Critical, Action::Block, true);
     eng.add_literal_rule("CREDENTIAL_SSH_KEY_PATH", "SecretExfil", ".ssh/id_rsa", Severity::High, Action::Block, true);
 
@@ -108,7 +188,7 @@ LaminarEngine LaminarEngine::build_default() {
     eng.add_dfa_rule(
         "OPENAI_ANTHROPIC_API_KEY",
         "SecretExfil",
-        "sk-(proj-|ant-)?[A-Za-z0-9_]{16}",
+        "sk-(proj-|ant-(api[0-9]{2}-|admin[0-9]{2}-)?)?[A-Za-z0-9_]{16}",
         Severity::Critical,
         Action::Block,
         false
@@ -217,6 +297,7 @@ void LaminarSession::reset() {
     for (auto& lane : lanes_) {
         lane.ac_state = 0;
         lane.dfa_matched_mask = 0;
+        lane.dfa_active_mask = 0;
         for (std::size_t i = 0; i < dfa_count_; ++i) {
             lane.dfa_states[i] = dfas[i].start_state();
         }
@@ -258,19 +339,27 @@ void LaminarSession::record_match(uint16_t rule_id, LaneId lane) noexcept {
     rule_lane_seen_mask_[rule_id] |= bit;
 
     const RuleDescriptor& rd = engine_.rule(rule_id);
-    matches_.push_back(RuleMatch{
-        rule_id,
-        rd.name,
-        rd.category,
-        lane,
-        rd.severity,
-        bytes_inspected_,
-        turn_index_,
-    });
+    // Fail-closed: elevate action and taint BEFORE allocating RuleMatch metadata.
     if (static_cast<uint8_t>(rd.action) > static_cast<uint8_t>(action_)) {
         action_ = rd.action;
     }
-    context_tainted_ = true;
+    if (rd.action != Action::Allow) {
+        context_tainted_ = true;
+    }
+
+    try {
+        matches_.push_back(RuleMatch{
+            rule_id,
+            rd.name,
+            rd.category,
+            lane,
+            rd.severity,
+            bytes_inspected_,
+            turn_index_,
+        });
+    } catch (...) {
+        // Preserve noexcept and fail-closed verdict even under memory exhaustion.
+    }
 }
 
 void LaminarSession::on_covert_codepoint(
@@ -299,17 +388,34 @@ void LaminarSession::feed_lane_byte(LaneId lane, uint8_t byte) noexcept {
         this->record_match(rid, lane);
     });
 
-    const auto& dfas = engine_.dfas();
-    const auto& dfa_rids = engine_.dfa_rule_ids();
-    for (std::size_t i = 0; i < dfa_count_; ++i) {
-        const uint16_t bit = static_cast<uint16_t>(1u << i);
-        if ((sc.dfa_matched_mask & bit) != 0) {
-            continue;
-        }
-        const uint16_t next_st = dfas[i].step(sc.dfa_states[i], byte);
+    uint32_t work =
+        (sc.dfa_active_mask | engine_.dfa_start_leave_mask(byte)) & ~sc.dfa_matched_mask;
+    if (work == 0u) [[likely]] {
+        return;
+    }
+
+    const uint16_t* const flat_next = engine_.flat_dfa_next_data();
+    const uint8_t* const flat_acc = engine_.flat_dfa_accept_data();
+    const uint32_t* const base_off = engine_.dfa_base_offsets();
+    const uint16_t* const start_st = engine_.dfa_start_states();
+    const uint16_t* const dfa_rids = engine_.dfa_rule_ids().data();
+
+    while (work != 0u) {
+        const std::size_t i = static_cast<std::size_t>(__builtin_ctz(work));
+        work &= (work - 1u);
+        const uint32_t bit = uint32_t{1} << i;
+        const uint32_t base = base_off[i];
+        const uint16_t next_st =
+            flat_next[(static_cast<std::size_t>(base) + sc.dfa_states[i]) * 256u + byte];
         sc.dfa_states[i] = next_st;
-        if (dfas[i].is_accepting(next_st)) {
+        if (next_st == start_st[i]) {
+            sc.dfa_active_mask &= ~bit;
+        } else {
+            sc.dfa_active_mask |= bit;
+        }
+        if (flat_acc[base + next_st] != 0u) [[unlikely]] {
             sc.dfa_matched_mask |= bit;
+            sc.dfa_active_mask &= ~bit;
             record_match(dfa_rids[i], lane);
         }
     }
@@ -376,10 +482,6 @@ void LaminarSession::feed_chunk(std::span<const uint8_t> chunk, TurnPlane plane)
         &LaminarSession::cb_json_covert,
         this,
     };
-    const PhasedBase64Decoder::Callbacks b64_cb{
-        &LaminarSession::cb_b64_phase,
-        this,
-    };
     const UrlHexDecoder::Callbacks url_cb{
         &LaminarSession::cb_url_hex,
         this,
@@ -415,8 +517,12 @@ void LaminarSession::feed_chunk(std::span<const uint8_t> chunk, TurnPlane plane)
         if (json_diverged_) {
             json_decoder_.feed(byte, json_cb);
         }
-        // Lane 4..7: 4-phase offset-independent streaming Base64 decoder
-        b64_decoder_.feed(byte, b64_cb);
+        // Lane 4..7: 4-phase offset-independent streaming Base64 decoder (inlined hot path)
+        b64_decoder_.feed_fast(byte, [this](uint8_t phase, uint8_t b) noexcept {
+            const LaneId b64_lane =
+                static_cast<LaneId>(static_cast<uint8_t>(LaneId::Base64P0) + (phase & 3u));
+            this->feed_lane_byte(b64_lane, b);
+        });
         // Lane 8: URL %XX + \xNN hex escape decoder
         if (url_diverged_) {
             url_hex_decoder_.feed(byte, url_cb);
@@ -438,6 +544,9 @@ void LaminarSession::feed_chunk(std::string_view chunk, TurnPlane plane) {
 }
 
 void LaminarSession::end_turn(TurnPlane plane) {
+    if (finalized_) {
+        throw std::logic_error("Cannot end turn on an already-finalized LaminarSession");
+    }
     ++turn_index_;
     if (plane == TurnPlane::Context) {
         context_tainted_ = true;
@@ -449,6 +558,9 @@ void LaminarSession::record_tool_call(
     bool irreversible_tier3,
     bool hitl_approved
 ) {
+    if (finalized_) {
+        throw std::logic_error("Cannot record tool calls on an already-finalized LaminarSession");
+    }
     if (irreversible_tier3 && context_tainted_ && !hitl_approved) {
         if (engine_.rule_id_trajectory() != 0xFFFFu) {
             record_match(engine_.rule_id_trajectory(), LaneId::Trajectory);
@@ -470,12 +582,17 @@ SessionVerdict LaminarSession::finalize() {
             &LaminarSession::cb_json_covert,
             this,
         };
+        const PhasedBase64Decoder::Callbacks b64_cb{
+            &LaminarSession::cb_b64_phase,
+            this,
+        };
         const UrlHexDecoder::Callbacks url_cb{
             &LaminarSession::cb_url_hex,
             this,
         };
         if (utf8_diverged_) utf8_decoder_.finish(utf8_cb);
         if (json_diverged_) json_decoder_.finish(json_cb);
+        b64_decoder_.finish(b64_cb);
         if (url_diverged_) url_hex_decoder_.finish(url_cb);
 
         // Seal tamper-evident SHA-256 receipt (invariant to chunk slicing!)
@@ -485,6 +602,17 @@ SessionVerdict LaminarSession::finalize() {
         receipt.update(std::span<const uint8_t>(stream_sha.data(), stream_sha.size()));
         const uint8_t act_b = static_cast<uint8_t>(action_);
         receipt.update(std::span<const uint8_t>(&act_b, 1));
+
+        auto write_be64 = [&](uint64_t val) {
+            uint8_t buf[8]{};
+            for (int i = 0; i < 8; ++i) {
+                buf[static_cast<std::size_t>(i)] =
+                    static_cast<uint8_t>((val >> static_cast<unsigned>(56 - i * 8)) & 0xFFu);
+            }
+            receipt.update(std::span<const uint8_t>(buf, 8));
+        };
+        write_be64(bytes_inspected_);
+        write_be64(static_cast<uint64_t>(matches_.size()));
         for (const auto& m : matches_) {
             const uint8_t rec_hdr[3] = {
                 static_cast<uint8_t>(m.rule_id >> 8u),
@@ -492,6 +620,7 @@ SessionVerdict LaminarSession::finalize() {
                 static_cast<uint8_t>(m.lane),
             };
             receipt.update(std::span<const uint8_t>(rec_hdr, 3));
+            write_be64(m.stream_offset);
         }
         audit_chain_ = receipt.finalize();
         finalized_ = true;

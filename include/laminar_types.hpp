@@ -122,7 +122,13 @@ public:
     constexpr FixedArena() noexcept = default;
 
     [[nodiscard]] void* allocate(std::size_t size, std::size_t align = alignof(std::max_align_t)) noexcept {
+        if (align == 0 || (align & (align - 1)) != 0 || align > kCacheLineSize) {
+            return nullptr;
+        }
         const std::size_t mask = align - 1;
+        if (offset_ > CapacityBytes || mask > (static_cast<std::size_t>(-1) - offset_)) {
+            return nullptr;
+        }
         const std::size_t aligned = (offset_ + mask) & ~mask;
         if (aligned > CapacityBytes || size > (CapacityBytes - aligned)) {
             return nullptr;
@@ -167,6 +173,9 @@ private:
 class HdrHistogram {
 public:
     void record(uint64_t ns) { samples_.push_back(ns); }
+    void merge(const HdrHistogram& other) {
+        samples_.insert(samples_.end(), other.samples_.begin(), other.samples_.end());
+    }
     void reserve(std::size_t n) { samples_.reserve(n); }
     void clear() noexcept { samples_.clear(); }
     [[nodiscard]] std::size_t count() const noexcept { return samples_.size(); }
@@ -194,9 +203,9 @@ public:
             const std::size_t idx = static_cast<std::size_t>(idx_d);
             return sorted[std::min(idx, sorted.size() - 1)];
         };
-        uint64_t sum = 0;
+        long double sum = 0.0L;
         for (uint64_t v : sorted) {
-            sum += v;
+            sum += static_cast<long double>(v);
         }
         p.min_ns = sorted.front();
         p.p50_ns = at_pct(50.0);
@@ -205,7 +214,7 @@ public:
         p.p999_ns = at_pct(99.9);
         p.p9999_ns = at_pct(99.99);
         p.max_ns = sorted.back();
-        p.mean_ns = static_cast<double>(sum) / static_cast<double>(sorted.size());
+        p.mean_ns = static_cast<double>(sum / static_cast<long double>(sorted.size()));
         return p;
     }
 
